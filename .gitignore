@@ -8,3 +8,5 @@ dist/
 backend/converted_*.png
 backend/*.traineddata
 backend/*.png
+
+.vercel

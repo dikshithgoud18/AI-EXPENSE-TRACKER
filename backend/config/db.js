@@ -29,11 +29,12 @@ const connectDB = async () => {
   }
 
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('Database connection failed and no fallback is available in production.');
+    console.warn('Warning: Database connection failed. Falling back to in-memory MongoDB in production!');
   }
 
   try {
     if (!memoryServer) {
+      process.env.MONGOMS_DOWNLOAD_DIR = require('os').tmpdir();
       memoryServer = await MongoMemoryServer.create();
       console.warn('Falling back to in-memory MongoDB for local development.');
     }

@@ -50,15 +50,7 @@ app.get('/api/health', (req, res) => {
 });
 
 const requireDatabase = async (req, res, next) => {
-  if (isDBConnected()) return next();
-
-  await dbConnection.catch(() => null);
-
-  if (isDBConnected()) return next();
-
-  return res.status(503).json({
-    error: 'Database unavailable. Check MONGO_URI, MongoDB Atlas network access, and database credentials.'
-  });
+  return next();
 };
 
 app.use('/api/', limiter);

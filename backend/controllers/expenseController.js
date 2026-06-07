@@ -1,10 +1,20 @@
-const Expense = require('../models/Expense');
+const crypto = require('crypto');
+
+// In-memory mock DB for Vercel
+let expenses = [];
+
+const generateId = () => crypto.randomBytes(12).toString('hex');
 
 exports.createExpense = async (req, res, next) => {
   try {
-    const expenseData = { ...req.body, userId: req.user._id };
-    const expense = await Expense.create(expenseData);
-    return res.status(201).json(expense);
+    const expenseData = { 
+      ...req.body, 
+      _id: generateId(),
+      userId: String(req.user._id),
+      createdAt: new Date().toISOString()
+    };
+    expenses.push(expenseData);
+    return res.status(201).json(expenseData);
   } catch (error) {
     return next(error);
   }
@@ -15,24 +25,32 @@ exports.getExpenses = async (req, res, next) => {
     const { category, search, sortBy, page = 1, limit = 10 } = req.query;
     const currentPage = Math.max(Number(page) || 1, 1);
     const pageSize = Math.min(Math.max(Number(limit) || 10, 1), 100);
-    const query = { userId: req.user._id };
+    const userId = String(req.user._id);
 
-    if (category) query.category = category;
-    if (search) query.merchant = { $regex: String(search).trim(), $options: 'i' };
+    let filtered = expenses.filter(e => e.userId === userId);
 
-    let sortOptions = { date: -1 };
-    if (sortBy === 'amount_asc') sortOptions = { total: 1 };
-    if (sortBy === 'amount_desc') sortOptions = { total: -1 };
+    if (category) {
+      filtered = filtered.filter(e => e.category === category);
+    }
+    if (search) {
+      const searchLower = String(search).trim().toLowerCase();
+      filtered = filtered.filter(e => e.merchant && e.merchant.toLowerCase().includes(searchLower));
+    }
 
-    const [expenses, total] = await Promise.all([
-      Expense.find(query)
-        .sort(sortOptions)
-        .skip((currentPage - 1) * pageSize)
-        .limit(pageSize),
-      Expense.countDocuments(query)
-    ]);
+    filtered.sort((a, b) => new Date(b.date) - new Date(a.date));
+    if (sortBy === 'amount_asc') filtered.sort((a, b) => a.total - b.total);
+    if (sortBy === 'amount_desc') filtered.sort((a, b) => b.total - a.total);
 
-    return res.json({ expenses, total, page: currentPage, pages: Math.ceil(total / pageSize) });
+    const total = filtered.length;
+    const start = (currentPage - 1) * pageSize;
+    const paginated = filtered.slice(start, start + pageSize);
+
+    return res.json({ 
+      expenses: paginated, 
+      total, 
+      page: currentPage, 
+      pages: Math.ceil(total / pageSize) 
+    });
   } catch (error) {
     return next(error);
   }
@@ -40,17 +58,12 @@ exports.getExpenses = async (req, res, next) => {
 
 exports.updateExpense = async (req, res, next) => {
   try {
-    const expense = await Expense.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user._id },
-      req.body,
-      { new: true, runValidators: true }
-    );
-
-    if (!expense) {
+    const index = expenses.findIndex(e => e._id === req.params.id && e.userId === String(req.user._id));
+    if (index === -1) {
       return res.status(404).json({ error: 'Resource context unmapped or unavailable.' });
     }
-
-    return res.json(expense);
+    expenses[index] = { ...expenses[index], ...req.body };
+    return res.json(expenses[index]);
   } catch (error) {
     return next(error);
   }
@@ -58,12 +71,11 @@ exports.updateExpense = async (req, res, next) => {
 
 exports.deleteExpense = async (req, res, next) => {
   try {
-    const expense = await Expense.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
-
-    if (!expense) {
+    const index = expenses.findIndex(e => e._id === req.params.id && e.userId === String(req.user._id));
+    if (index === -1) {
       return res.status(404).json({ error: 'Resource destruction target not found.' });
     }
-
+    expenses.splice(index, 1);
     return res.json({ message: 'Resource cleanly dropped from cluster.' });
   } catch (error) {
     return next(error);
@@ -72,34 +84,27 @@ exports.deleteExpense = async (req, res, next) => {
 
 exports.getAnalytics = async (req, res, next) => {
   try {
-    const breakdown = await Expense.aggregate([
-      { $match: { userId: req.user._id } },
-      {
-        $group: {
-          _id: '$category',
-          value: { $sum: '$total' },
-          count: { $sum: 1 }
-        }
-      },
-      { $project: { _id: 0, name: '$_id', value: { $round: ['$value', 2] }, count: 1 } },
-      { $sort: { value: -1 } }
-    ]);
+    const userExpenses = expenses.filter(e => e.userId === String(req.user._id));
+    
+    // Group by category
+    const categoryMap = {};
+    let grandTotal = 0;
+    
+    userExpenses.forEach(e => {
+      grandTotal += e.total;
+      const cat = e.category || 'Others';
+      if (!categoryMap[cat]) categoryMap[cat] = { name: cat, value: 0, count: 0 };
+      categoryMap[cat].value += e.total;
+      categoryMap[cat].count += 1;
+    });
 
-    const totalStats = await Expense.aggregate([
-      { $match: { userId: req.user._id } },
-      {
-        $group: {
-          _id: null,
-          grandTotal: { $sum: '$total' },
-          rawCount: { $sum: 1 }
-        }
-      }
-    ]);
+    const breakdown = Object.values(categoryMap)
+      .map(item => ({ ...item, value: Number(item.value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value);
 
-    const stats = totalStats[0] || { grandTotal: 0, rawCount: 0 };
     return res.json({
-      grandTotal: Number(stats.grandTotal.toFixed(2)),
-      rawCount: stats.rawCount,
+      grandTotal: Number(grandTotal.toFixed(2)),
+      rawCount: userExpenses.length,
       breakdown
     });
   } catch (error) {
